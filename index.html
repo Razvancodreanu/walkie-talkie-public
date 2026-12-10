@@ -328,6 +328,8 @@
             <div class="status-sub" id="status-sub">Ține apăsat butonul ca să vorbești.</div>
             <div class="vu" id="vu" aria-hidden="true"></div>
           </div>
+          <div class="status-sub" id="media-status" style="margin-top:10px;color:#93a0ac">Audio: se conectează…</div>
+          <button class="leave-btn" id="btn-reaudio" type="button" style="margin-top:8px">Reconectează audio</button>
 
           <div class="ptt-zone">
             <button id="ptt" type="button" aria-label="Ține apăsat ca să vorbești">
@@ -369,7 +371,7 @@
       </section>
 
     </div>
-    <div id="remote-audio" class="hidden" aria-hidden="true"></div>
+    <div id="remote-audio" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden" aria-hidden="true"></div>
 
     <script>
       (function () {
@@ -437,6 +439,11 @@
         // "walkie-razvan" (plan gratuit 20 GB/lună), celelalte sunt doar rezerve
         // publice gratuite, folosite numai dacă serverul dedicat nu răspunde.
         var ICE = {
+          // Vocea merge mereu prin serverul TURN dedicat, ca printr-un
+          // repetor: la distanță mare legătura directă dintre telefoane
+          // pică într-un singur sens (unul se aude, celălalt nu), iar
+          // releul dă același drum în ambele sensuri.
+          iceTransportPolicy: "relay",
           iceServers: [
             { urls: "stun:stun.relay.metered.ca:80" },
             { urls: "turn:standard.relay.metered.ca:80", username: "e52954f83395e1056a065fe8", credential: "EuVBFwAzd00Vjofv" },
@@ -535,12 +542,40 @@
             .then(function (stream) {
               S.localStream = stream;
               setTrackEnabled(false);
+              stream.getAudioTracks().forEach(function (tr) {
+                tr.onended = function () { if (S.inRoom) ensureLiveTrack(); };
+              });
               return stream;
             });
         }
         function setTrackEnabled(on) {
           if (!S.localStream) return;
           S.localStream.getAudioTracks().forEach(function (t) { t.enabled = on; });
+        }
+        function setMediaStatus(t) { var el = $("media-status"); if (el) el.textContent = "Audio: " + t; }
+        function resumeRemoteAudio() {
+          Array.prototype.forEach.call(document.querySelectorAll("#remote-audio audio"), function (a) {
+            a.muted = false; a.volume = 1;
+            var p = a.play(); if (p && p.catch) p.catch(function () {});
+          });
+        }
+        // Pe iPhone, pista de microfon luată la crearea camerei poate muri
+        // cât gazda așteaptă musafirul (ecran blocat / aplicație în fundal).
+        // A activa o pistă terminată nu face nimic, fără nicio eroare —
+        // gazda vede "EȘTI ÎN DIRECT", dar celălalt nu aude nimic.
+        function ensureLiveTrack() {
+          var track = S.localStream && S.localStream.getAudioTracks()[0];
+          if (track && track.readyState !== "ended") return Promise.resolve();
+          return getMic().then(function (stream) {
+            Object.keys(S.calls).forEach(function (id) {
+              var call = S.calls[id];
+              try {
+                var pc = call && call.peerConnection;
+                var sender = pc && pc.getSenders && pc.getSenders().find(function (s) { return s.track && s.track.kind === "audio"; });
+                if (sender && sender.replaceTrack) sender.replaceTrack(stream.getAudioTracks()[0]);
+              } catch (e) {}
+            });
+          }).catch(function () {});
         }
 
         /* ================= presence / roster ================= */
@@ -629,20 +664,40 @@
           conn.on("close", function () { onConnGone(conn.peer); });
           conn.on("error", function () { onConnGone(conn.peer); });
         }
+        var callRetries = {};
+        function scheduleCallRetry(id) {
+          if (!S.inRoom || !S.peer) return;
+          if (!S.roster.some(function (p) { return p.id === id; })) return;
+          var n = (callRetries[id] || 0) + 1;
+          if (n > 3) { setMediaStatus("eșuat — apasă „Reconectează audio”"); return; }
+          callRetries[id] = n;
+          setMediaStatus("se reîncearcă… (" + n + "/3)");
+          setTimeout(function () {
+            if (!S.inRoom || S.calls[id]) return;
+            connectToPeer(id);
+          }, 1500);
+        }
         function connectToPeer(id) {
-          if (id === S.myId || S.conns[id]) return;
-          var conn = S.peer.connect(id, { reliable: true });
-          S.conns[id] = conn;
-          attachConn(conn, false);
-          if (S.localStream) {
-            var call = S.peer.call(id, S.localStream);
-            wireCall(call);
+          if (id === S.myId) return;
+          if (!S.conns[id]) {
+            var conn = S.peer.connect(id, { reliable: true });
+            S.conns[id] = conn;
+            attachConn(conn, false);
+          }
+          if (S.localStream && !S.calls[id]) {
+            ensureLiveTrack().then(function () {
+              if (!S.inRoom || S.calls[id]) return;
+              var call = S.peer.call(id, S.localStream);
+              wireCall(call);
+            });
           }
         }
         function wireCall(call) {
           if (!call) return;
           S.calls[call.peer] = call;
           call.on("stream", function (remote) {
+            callRetries[call.peer] = 0;
+            setMediaStatus("conectat");
             var holder = $("remote-audio");
             var a = document.getElementById("ra-" + call.peer);
             if (!a) {
@@ -651,11 +706,23 @@
               a.autoplay = true; a.setAttribute("playsinline", "");
               holder.appendChild(a);
             }
+            a.muted = false; a.volume = 1;
             a.srcObject = remote;
             var p = a.play(); if (p && p.catch) p.catch(function () {});
           });
-          call.on("close", function () { removeRemoteAudio(call.peer); });
-          call.on("error", function () { removeRemoteAudio(call.peer); });
+          call.on("close", function () { removeRemoteAudio(call.peer); delete S.calls[call.peer]; scheduleCallRetry(call.peer); });
+          call.on("error", function () { removeRemoteAudio(call.peer); delete S.calls[call.peer]; scheduleCallRetry(call.peer); });
+          try {
+            var pc = call.peerConnection;
+            if (pc) pc.addEventListener("iceconnectionstatechange", function () {
+              if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected") {
+                setMediaStatus("conexiune pierdută, se reîncearcă…");
+                try { call.close(); } catch (e) {}
+              } else if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+                setMediaStatus("conectat");
+              }
+            });
+          } catch (e) {}
         }
         function removeRemoteAudio(id) {
           var a = document.getElementById("ra-" + id);
@@ -806,6 +873,11 @@
           broadcast({ t: "roster", roster: S.roster }, id);
           renderPending();
           renderStatus();
+          // Dacă musafirul nu reușește să sune el gazda în câteva secunde
+          // (apelul media e singurul, inițiat de musafir), gazda sună ea.
+          setTimeout(function () {
+            if (S.inRoom && S.role === "host" && !S.calls[id]) connectToPeer(id);
+          }, 4000);
         }
         function hostReject(id, reason) {
           var p = S.pending[id]; if (!p) return;
@@ -937,6 +1009,7 @@
         function startPress(e) {
           if (e) e.preventDefault();
           ensureCtx();
+          resumeRemoteAudio();
           if (S.pressing || !S.inRoom) return;
           S.pressing = true;
           pttBtn.classList.add("pressing");
@@ -996,6 +1069,14 @@
         }
         $("mode-live").addEventListener("click", function () { setMode("live"); });
         $("mode-voice").addEventListener("click", function () { setMode("voice"); });
+        $("btn-reaudio").addEventListener("click", function () {
+          if (!S.inRoom) return;
+          setMediaStatus("se reconectează…");
+          Object.keys(S.calls).forEach(function (id) { try { S.calls[id].close(); } catch (e) {} delete S.calls[id]; });
+          callRetries = {};
+          S.roster.forEach(function (p) { if (p.id !== S.myId) connectToPeer(p.id); });
+          resumeRemoteAudio();
+        });
 
         /* ================= invite ================= */
         function updateInvite() {
@@ -1064,7 +1145,7 @@
               attachConn(conn, true);
               conn.on("open", function () { /* guest sends join next */ });
             });
-            peer.on("call", function (call) { wireCall(call); call.answer(S.localStream); });
+            peer.on("call", function (call) { wireCall(call); ensureLiveTrack().then(function () { call.answer(S.localStream); }); });
             peer.on("error", function (err) {
               $("btn-create").disabled = false;
               if (err.type === "unavailable-id") {
@@ -1118,6 +1199,7 @@
               $("wait-text").textContent = "Ne conectăm la gazdă.";
               var conn = peer.connect(peerIdFor(code), { reliable: true });
               S.hostConn = conn;
+              S.conns[peerIdFor(code)] = conn;
               attachConn(conn, false);
               conn.on("open", function () {
                 try { conn.send({ t: "join", name: S.name, pass: S.pass }); } catch (e) {}
@@ -1126,7 +1208,7 @@
               });
             });
             peer.on("connection", function (conn) { attachConn(conn, false); });
-            peer.on("call", function (call) { wireCall(call); call.answer(S.localStream); });
+            peer.on("call", function (call) { wireCall(call); ensureLiveTrack().then(function () { call.answer(S.localStream); }); });
             peer.on("error", function (err) {
               if (failed) return;
               if (err.type === "peer-unavailable") {

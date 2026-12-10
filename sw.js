@@ -1,7 +1,7 @@
 /* Walkie-talkie public — service worker minimal.
    Cache-first doar pentru carcasa aplicației (pagina, manifestul, iconițele).
    PeerJS / TURN / fonturile rămân pe rețea, nu sunt puse în cache aici. */
-const CACHE = "walkie-talkie-public-v3";
+const CACHE = "walkie-talkie-public-v4";
 const SHELL = ["./", "./index.html", "./walkie-talkie-public.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./icon-180.png"];
 
 self.addEventListener("install", (event) => {
