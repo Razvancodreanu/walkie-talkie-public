@@ -298,7 +298,7 @@
             <li><span class="n">2</span><span>Tu deschizi aceeași aplicație, scrii codul și parola, iar gazda te <b>aprobă</b>.</span></li>
             <li><span class="n">3</span><span>În cameră, <b>ții apăsat butonul galben</b> și vorbești. Vorbește o singură persoană o dată, ca la stațiile reale. Pe calculator merge și cu tasta <b>Spațiu</b>.</span></li>
           </ol>
-          <p class="foot-note">Vocea merge direct între telefoanele voastre, prin internet, fără să treacă printr-un server al aplicației. Dacă rețeaua cuiva blochează legătura directă, folosiți modul „Mesaje vocale”: ții apăsat, vorbești, mesajul pleacă când dai drumul la buton.</p>
+          <p class="foot-note">Merge cu oricine are codul și parola, de pe orice rețea: Wi-Fi, date mobile, altă țară. Nu trebuie să fiți pe același Wi-Fi. Important: gazda trebuie să țină aplicația deschisă, cu ecranul aprins, cât timp e camera deschisă — dacă telefonul gazdei se blochează sau aplicația se închide, camera dispare și nimeni nu mai poate intra. Vocea merge direct între telefoanele voastre, prin internet, cu servere de rezervă care o relează când rețeaua blochează legătura directă. Dacă totuși nu vă auziți live, folosiți modul „Mesaje vocale”: ții apăsat, vorbești, mesajul pleacă când dai drumul la buton.</p>
         </div>
       </section>
 
@@ -428,12 +428,26 @@
           leaving: false
         };
 
+        // Conexiune între rețele diferite (Wi-Fi acasă / date mobile / altă țară):
+        // semnalizarea trece prin serverul public PeerJS, iar vocea direct între
+        // telefoane, cu mai multe servere TURN de rezervă care relează vocea când
+        // rețelele mobile blochează legătura directă (NAT simetric). Fără TURN,
+        // două telefoane pe rețele diferite nu se aud — de aici "merge doar pe
+        // aceeași rețea". Serverele TURN de mai jos sunt servicii publice gratuite.
         var ICE = {
           iceServers: [
             { urls: "stun:stun.l.google.com:19302" },
             { urls: "stun:stun1.l.google.com:19302" },
+            { urls: "stun:stun2.l.google.com:19302" },
+            { urls: "stun:stun3.l.google.com:19302" },
+            { urls: "stun:stun4.l.google.com:19302" },
+            { urls: "stun:stun.metered.ca:80" },
             { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
-            { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" }
+            { urls: "turn:openrelay.metered.ca:80?transport=tcp", username: "openrelayproject", credential: "openrelayproject" },
+            { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
+            { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" },
+            { urls: "turn:turn.bistri.com:80", username: "homeo", credential: "homeo" },
+            { urls: "turn:turn.anyfirewall.com:443?transport=tcp", username: "webrtc", credential: "webrtc" }
           ]
         };
 
